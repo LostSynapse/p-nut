@@ -10,7 +10,7 @@ Provides NUT server access to a USB HID UPS over PoE Ethernet, eliminating the n
 
 ## Status
 
-- **M5Stack Unit PoE-P4:** working with a CyberPower OR2200PFCRT2U (USB ID 0764:0601, firmware CRBA101#B15).
+- **M5Stack Unit PoE-P4:** working with a CyberPower OR2200PFCRT2U (USB ID 0764:0601, firmware CRBA101#B15), read through a NUT 2.8.5 `dummy-ups` relay (see [Relaying through a NUT server](#relaying-through-a-nut-server)).
 - **Waveshare ESP32-P4-ETH:** configuration updated to the same component, compile-tested only.
 
 ## Hardware
@@ -50,6 +50,7 @@ It contains NUT's own HID report descriptor parser and its vendor tables, so val
 - USB fixes that CyberPower needs: standard descriptor requests addressed to the device, GET_REPORT requests the Feature report.
 - USB detach handling: while the UPS is unplugged, UPS queries answer `ERR DATA-STALE`; it is picked up again automatically.
 - `LIST VAR` no longer contains error lines for variables the UPS lacks.
+- Values in replies are escaped as `upsd` escapes them (`#`, `\` and `"` get a backslash), so strings such as the CyberPower firmware `CRBA101#B15` reach NUT clients whole.
 
 The component is licensed GPL-2.0-or-later; see its repository.
 
@@ -150,6 +151,32 @@ Example `/etc/nut/upsmon.conf`:
 ```
 MONITOR ups@<device-ip>:3493 1 <nut_username> <nut_password> secondary
 ```
+
+### Supported protocol commands
+
+`VER`, `PING`, `USERNAME`, `PASSWORD`, `LOGIN`, `LOGOUT`, `LIST UPS`, `LIST VAR`, `LIST CMD`, `GET VAR`, `GET CMDDESC`, `INSTCMD` and `FSD`.
+
+Not supported:
+- `GET NUMLOGINS`, `GET UPSDESC`, `GET DESC`, `GET TYPE` and any other `GET` answer `ERR VAR-NOT-SUPPORTED`.
+- `LIST CLIENT`, `LIST RW`, `SET VAR` and any other command answer `ERR UNKNOWN-COMMAND`.
+
+Clients that need one of the missing commands can't read P-NUT directly. One example is [nut_exporter](https://github.com/DRuggeri/nut_exporter): its client library sends `LIST CLIENT`, `GET NUMLOGINS` and `GET UPSDESC` for every UPS. Point such clients at a NUT relay instead (next section).
+
+### Relaying through a NUT server
+
+NUT's `dummy-ups` driver in repeater mode reads P-NUT and publishes the UPS through a full `upsd`, which answers every command. This setup was tested with NUT 2.8.5 on pfSense: the NUT package's "Dummy UPS" type with port `ups@<device-ip>:3493`.
+
+```
+[ups]
+driver=dummy-ups
+port=ups@<device-ip>:3493
+# keep the driver running if P-NUT is unreachable when it starts
+repeater_disable_strict_start
+```
+
+`dummy-ups` reads without a login. It never marks the relayed data stale: when P-NUT is unreachable, or answers `ERR DATA-STALE` because the UPS is unplugged, the relay keeps serving the last values. To detect stale data, query P-NUT itself, e.g. `GET VAR ups ups.status` must return a `VAR` line.
+
+If the relay host should only monitor and never shut itself down, give its `upsmon` `MINSUPPLIES 0`.
 
 ## Exposed Entities
 
